@@ -28,10 +28,12 @@ class AllSumReduce(Module):
         Partition dimensions along which the all-reduction takes place.
     axes_keep : tuple, optional
         Partition dimensions to reduce to.  Complement of `axes_reduce`.
+    scale_backward: Union[int, slice], optional
+        Scale the backward pass by the number of workers along the given dimension(s).
 
     """
 
-    def __init__(self, P_x, axes_reduce=None, axes_keep=None):
+    def __init__(self, P_x, axes_reduce=None, axes_keep=None, scale_backward=None):
 
         super(AllSumReduce, self).__init__()
 
@@ -66,9 +68,15 @@ class AllSumReduce(Module):
         self._distdl_is_setup = False
         self._input_tensor_structure = TensorStructure()
 
+        # Scale the backward pass by the number of workers along given dimension.
+        self.scale_backward = scale_backward
+
         # The identity case is if the partition is of size 1,
         if self.P_x.size == 1:
             self.identity = True
+
+    def extra_repr(self) -> str:
+        return f'P_x.shape={self.P_x.shape}, axis={self.axes_reduce}'
 
     def _distdl_module_setup(self, input):
         r"""AllSumReduce module setup function.
@@ -94,8 +102,9 @@ class AllSumReduce(Module):
         # If it is not an identity, we need actual Partitions to do the work.
         if not self.identity:
 
-            self.P_allreduce = self.P_x.create_allreduction_partition(self.axes_reduce)
-
+            self.P_allreduce = self.P_x.create_allreduction_partition(self.axes_reduce,
+                                                                      initialize_backend_comm=True
+                                                                      )
             self.input_tensor_structure = TensorStructure(input[0])
             self.output_tensor_structure = self.input_tensor_structure
 
@@ -157,12 +166,13 @@ class AllSumReduce(Module):
         Function = self._distdl_backend.functional.all_sum_reduce.AllSumReduceFunction
 
         if self.identity:
-            return input.clone()
+            return input
 
         if not (self.P_x.active):
-            return input.clone()
+            return input
 
         return Function.apply(input,
                               self.P_allreduce,
                               self.input_tensor_structure,
-                              self.output_tensor_structure)
+                              self.output_tensor_structure,
+                              self.scale_backward)

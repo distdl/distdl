@@ -10,9 +10,13 @@ import torch
 from mpi4py import MPI
 
 import distdl.utilities.slicing as slicing
-from distdl.backends.mpi.partition import MPIPartition
+from distdl.backends.common.partition import MPIPartition
+from distdl.config import set_backend
 from distdl.nn.all_sum_reduce import AllSumReduce
 from distdl.utilities.torch import zero_volume_tensor
+
+# Set backend
+set_backend(backend_comm="mpi", backend_array="numpy")
 
 # Set up MPI cartesian communicator
 P_world = MPIPartition(MPI.COMM_WORLD)
@@ -44,15 +48,18 @@ x_global_shape = np.array([6, 6])
 #   [ 4 4 | 5 5 | 6 6 ]
 #   [ 4 4 | 5 5 | 6 6 ]
 #   [ 4 4 | 5 5 | 6 6 ] ]
-x = zero_volume_tensor()
+
+x = zero_volume_tensor(device=P_x.device)
+
 if P_x.active:
     x_local_shape = slicing.compute_subshape(P_x.shape,
                                              P_x.index,
                                              x_global_shape)
-    x = np.zeros(x_local_shape) + P_x.rank + 1
-    x = torch.from_numpy(x)
+    x = torch.zeros(*x_local_shape, device=x.device) + (P_x.rank + 1)
+
 x.requires_grad = True
-print(f"rank {P_world.rank}; index {P_x.index}; value {x}")
+
+print(f"P_world.rank {P_world.rank}; P_x.index {P_x.index}; x value: \n{x}\n")
 
 # Create the all-reduce layer.  Note, only one of the keep/reduce axes is
 # required.  If they are both specified they must be mutually coherent.
@@ -74,8 +81,7 @@ all_reduce_cols = AllSumReduce(P_x, axes_reduce=(1,))
 #   [ 15 15 | 15 15 | 15 15 ] ]
 y = all_reduce_cols(x)
 
-print(f"rank {P_world.rank}; index {P_x.index}; value {y}")
-
+print(f"P_world.rank {P_world.rank}; P_x.index {P_x.index}; y value: \n{y}\n")
 
 # Here we reduce the rows (axis 0), along the columns.
 all_reduce_rows = AllSumReduce(P_x, axes_reduce=(0,))
@@ -90,8 +96,7 @@ all_reduce_rows = AllSumReduce(P_x, axes_reduce=(0,))
 #   [ 5 5 | 7 7 | 9 9 ] ]
 y = all_reduce_rows(x)
 
-print(f"rank {P_world.rank}; index {P_x.index}; value {y}")
-
+print(f"P_world.rank {P_world.rank}; P_x.index {P_x.index}; y value: \n{y}\n")
 
 # Here we reduce all axes.
 all_reduce_all = AllSumReduce(P_x, axes_reduce=(0, 1))
@@ -106,8 +111,7 @@ all_reduce_all = AllSumReduce(P_x, axes_reduce=(0, 1))
 #   [ 21 21 | 21 21 | 21 21 ] ]
 y = all_reduce_all(x)
 
-print(f"rank {P_world.rank}; index {P_x.index}; value {y}")
-
+print(f"P_world.rank {P_world.rank}; P_x.index {P_x.index}; y value: \n{y}\n")
 
 # Here we reduce none of the axes.
 all_reduce_none = AllSumReduce(P_x, axes_reduce=tuple())
@@ -122,8 +126,7 @@ all_reduce_none = AllSumReduce(P_x, axes_reduce=tuple())
 #   [ 4 4 | 5 5 | 6 6 ] ]
 y = all_reduce_none(x)
 
-print(f"rank {P_world.rank}; index {P_x.index}; value {y}")
-
+print(f"P_world.rank {P_world.rank}; P_x.index {P_x.index}; y value: \n{y}\n")
 
 # Reset the input so that we do not have equal shapes along the reducing
 # dimensons.
@@ -136,15 +139,17 @@ x_global_shape = np.array([5, 7])
 #   -------------------
 #   [ 4 4 4 | 5 5 | 6 6 ]
 #   [ 4 4 4 | 5 5 | 6 6 ] ]
-x = zero_volume_tensor()
+x = zero_volume_tensor(device=P_x.device)
+
 if P_x.active:
     x_local_shape = slicing.compute_subshape(P_x.shape,
                                              P_x.index,
                                              x_global_shape)
-    x = np.zeros(x_local_shape) + P_x.rank + 1
-    x = torch.from_numpy(x)
+    x = torch.zeros(*x_local_shape, device=x.device) + (P_x.rank + 1)
+
+
 x.requires_grad = True
-print(f"rank {P_world.rank}; index {P_x.index}; value {x}")
+print(f"P_world.rank {P_world.rank}; P_x.index {P_x.index}; x value: \n{x}\n")
 
 # We cannot reduce along the rows directly here, because e.g., Rank 0 and Rank
 # 1 have different shaped subtensors.  But if we first reduce locally along
@@ -155,6 +160,7 @@ print(f"rank {P_world.rank}; index {P_x.index}; value {x}")
 # Recall the layer definition.  `axes_reduce` matches the arguments to torch.sum
 # all_reduce_cols = AllSumReduce(P_x, axes_reduce=(1,))
 x_prime = torch.sum(x, (1,), keepdim=True)
+
 # New tensor will be (on a 2 x 3 partition):
 # [ [  3 |  4 |  6 ]
 #   [  3 |  4 |  6 ]
@@ -162,7 +168,8 @@ x_prime = torch.sum(x, (1,), keepdim=True)
 #   -------------------
 #   [ 12 | 10 | 12 ]
 #   [ 12 | 10 | 12 ] ]
-print(f"rank {P_world.rank}; index {P_x.index}; value {x_prime}")
+
+print(f"P_world.rank {P_world.rank}; P_x.index {P_x.index}; x_prime value: \n{x_prime}\n")
 
 # Which we can now all-reduce to obtain:
 # [ [ 13 | 13 | 13 ]
@@ -173,4 +180,4 @@ print(f"rank {P_world.rank}; index {P_x.index}; value {x_prime}")
 #   [ 34 | 34 | 34 ] ]
 y = all_reduce_cols(x_prime)
 
-print(f"rank {P_world.rank}; index {P_x.index}; value {y}")
+print(f"P_world.rank {P_world.rank}; P_x.index {P_x.index}; y value: \n{y}\n")

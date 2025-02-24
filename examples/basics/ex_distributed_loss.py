@@ -12,7 +12,7 @@ import torch
 from mpi4py import MPI
 
 import distdl
-from distdl.backends.mpi.partition import MPIPartition
+from distdl.backends.mpi_numpy.partition import MPIPartition
 from distdl.nn import Repartition
 from distdl.utilities.torch import zero_volume_tensor
 
@@ -89,7 +89,7 @@ if loss_args["reduction"] == "none":
     if P_0.active:
 
         print(seq_loss, "\n", dist_loss)
-        assert(torch.allclose(dist_loss, seq_loss))
+        assert torch.allclose(dist_loss, seq_loss)
 
 else:
     dist_loss.backward()
@@ -102,5 +102,5 @@ else:
         print(x.grad.shape, "\n", x.grad)
         print(dx.shape, "\n", dx)
 
-        assert(torch.allclose(dx, x.grad))
-        assert(torch.allclose(dist_loss, seq_loss))
+        assert torch.allclose(dx, x.grad)
+        assert torch.allclose(dist_loss, seq_loss)

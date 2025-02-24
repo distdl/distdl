@@ -1,12 +1,11 @@
-import os
-
 import numpy as np
 import pytest
 import torch
 
 import distdl
 
-use_cuda = 'USE_CUDA' in os.environ
+BACKEND_COMM = "mpi"
+BACKEND_ARRAY = "numpy"
 
 input_parametrizations = []
 
@@ -17,8 +16,8 @@ input_parametrizations.append(
         4,  # passed to comm_split_fixture, required MPI ranks
         id="1D",
         marks=[pytest.mark.mpi(min_size=4)]
-        )
     )
+)
 
 input_parametrizations.append(
     pytest.param(
@@ -27,8 +26,8 @@ input_parametrizations.append(
         4,  # passed to comm_split_fixture, required MPI ranks
         id="1D-nonpartitioned_batch",
         marks=[pytest.mark.mpi(min_size=4)]
-        )
     )
+)
 
 input_parametrizations.append(
     pytest.param(
@@ -37,8 +36,8 @@ input_parametrizations.append(
         4,  # passed to comm_split_fixture, required MPI ranks
         id="1D-partitioned_batch",
         marks=[pytest.mark.mpi(min_size=4)]
-        )
     )
+)
 
 input_parametrizations.append(
     pytest.param(
@@ -47,8 +46,8 @@ input_parametrizations.append(
         8,  # passed to comm_split_fixture, required MPI ranks
         id="2D-nonpartitioned_batch",
         marks=[pytest.mark.mpi(min_size=8)]
-        )
     )
+)
 
 input_parametrizations.append(
     pytest.param(
@@ -57,8 +56,8 @@ input_parametrizations.append(
         8,  # passed to comm_split_fixture, required MPI ranks
         id="2D-partitioned_batch",
         marks=[pytest.mark.mpi(min_size=8)]
-        )
     )
+)
 
 input_parametrizations.append(
     pytest.param(
@@ -67,8 +66,8 @@ input_parametrizations.append(
         16,  # passed to comm_split_fixture, required MPI ranks
         id="3D-nonpartitioned_batch",
         marks=[pytest.mark.mpi(min_size=16)]
-        )
     )
+)
 
 input_parametrizations.append(
     pytest.param(
@@ -77,8 +76,8 @@ input_parametrizations.append(
         16,  # passed to comm_split_fixture, required MPI ranks
         id="3D-partitioned_batch",
         marks=[pytest.mark.mpi(min_size=16)]
-        )
     )
+)
 
 loss_parametrizations = [
     # SequentialLoss, DistributedLoss
@@ -109,11 +108,12 @@ def test_distributed_loss(barrier_fence_fixture,
 
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn import Repartition
     from distdl.utilities.torch import zero_volume_tensor
 
-    device = torch.device('cuda' if use_cuda else 'cpu')
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -126,22 +126,22 @@ def test_distributed_loss(barrier_fence_fixture,
     P_x = P_x_base.create_cartesian_topology_partition(P_x_shape)
 
     P_0_base = P_x_base.create_partition_inclusive([0])
-    P_0 = P_0_base.create_cartesian_topology_partition([1]*len(P_x_shape))
+    P_0 = P_0_base.create_cartesian_topology_partition([1] * len(P_x_shape))
 
-    scatter = Repartition(P_0, P_x).to(device)
-    gather = Repartition(P_x, P_0).to(device)
+    scatter = Repartition(P_0, P_x).to(P_x.device)
+    gather = Repartition(P_x, P_0).to(P_x.device)
 
     for reduction in DistributedLoss._valid_reductions:
 
-        distributed_criterion = DistributedLoss(P_x, reduction=reduction).to(device)
-        sequential_criterion = SequentialLoss(reduction=reduction).to(device)
+        distributed_criterion = DistributedLoss(P_x, reduction=reduction).to(P_x.device)
+        sequential_criterion = SequentialLoss(reduction=reduction).to(P_x.device)
 
         with torch.no_grad():
-            x_g = zero_volume_tensor(device=device)
-            y_g = zero_volume_tensor(device=device)
+            x_g = zero_volume_tensor(device=P_x.device)
+            y_g = zero_volume_tensor(device=P_x.device)
             if P_0.active:
-                x_g = torch.rand(x_global_shape, device=device)
-                y_g = torch.rand(x_global_shape, device=device)
+                x_g = torch.rand(x_global_shape, device=P_x.device)
+                y_g = torch.rand(x_global_shape, device=P_x.device)
 
             x_l = scatter(x_g)
             y_l = scatter(y_g)
@@ -159,7 +159,7 @@ def test_distributed_loss(barrier_fence_fixture,
             x_g.requires_grad = True
             sequential_loss = sequential_criterion(x_g, y_g)
 
-            assert(torch.allclose(distributed_loss, sequential_loss))
+            assert torch.allclose(distributed_loss, sequential_loss)
 
         # For any other reduction, we can compare the loss
         # value *and* backpropagate through the distributed loss to verify
@@ -172,7 +172,7 @@ def test_distributed_loss(barrier_fence_fixture,
                 sequential_loss.backward()
                 sequential_dx_g = x_g.grad
 
-                assert(torch.allclose(distributed_dx_g, sequential_dx_g))
+                assert torch.allclose(distributed_dx_g, sequential_dx_g)
 
     P_world.deactivate()
     P_x_base.deactivate()

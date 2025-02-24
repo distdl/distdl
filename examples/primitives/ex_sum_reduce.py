@@ -10,10 +10,14 @@ import torch
 from mpi4py import MPI
 
 import distdl.utilities.slicing as slicing
-from distdl.backends.mpi.partition import MPIPartition
-from distdl.backends.mpi.tensor_comm import assemble_global_tensor_structure
+from distdl.backends.common.partition import MPIPartition
+from distdl.backends.common.tensor_comm import assemble_global_tensor_structure
+from distdl.config import set_backend
 from distdl.nn.sum_reduce import SumReduce
 from distdl.utilities.torch import zero_volume_tensor
+
+# Set backend
+set_backend(backend_comm="mpi", backend_array="numpy")
 
 # Set up MPI cartesian communicator
 P_world = MPIPartition(MPI.COMM_WORLD)
@@ -30,7 +34,7 @@ P_x = P_x_base.create_cartesian_topology_partition(in_shape)
 # Create the output partition (using the last 6 workers)
 out_shape = (2, 1)
 out_size = np.prod(out_shape)
-out_workers = np.arange(P_world.size-out_size, P_world.size)
+out_workers = np.arange(P_world.size - out_size, P_world.size)
 
 P_y_base = P_world.create_partition_inclusive(out_workers)
 P_y = P_y_base.create_cartesian_topology_partition(out_shape)
@@ -48,15 +52,17 @@ x_global_shape = np.array([5, 6])
 #   [ 4 4 | 5 5 | 6 6 ]
 #   [ 4 4 | 5 5 | 6 6 ]
 #   [ 4 4 | 5 5 | 6 6 ] ]
-x = zero_volume_tensor()
+
+x = zero_volume_tensor(device=P_x.device)
+
 if P_x.active:
     x_local_shape = slicing.compute_subshape(P_x.shape,
                                              P_x.index,
                                              x_global_shape)
-    x = np.zeros(x_local_shape) + P_x.rank + 1
-    x = torch.from_numpy(x)
+    x = torch.zeros(*x_local_shape, device=P_x.device) + (P_x.rank + 1)
+
 x.requires_grad = True
-print(f"rank {P_world.rank}; index {P_x.index}; value {x}")
+print(f"rank {P_world.rank}; index {P_x.index}; value \n{x}")
 
 # Here we broadcast the columns (axis 1), along the rows.
 all_reduce_cols = SumReduce(P_x, P_y, preserve_batch=False)
@@ -70,7 +76,7 @@ all_reduce_cols = SumReduce(P_x, P_y, preserve_batch=False)
 #   [ 15 15 ] ]
 y = all_reduce_cols(x)
 
-print(f"rank {P_world.rank}; index {P_x.index}; value {y}")
+print(f"rank {P_world.rank}; index {P_x.index}; value \n{y}")
 # Setup the adjoint input tensor.  Any worker in P_y will generate its part of
 # the adjoint input tensor.  Any worker not in P_y will have a zero-volume
 # tensor.
@@ -84,14 +90,20 @@ y_global_shape = assemble_global_tensor_structure(y, P_y).shape
 #   -------
 #   [ 2 2 ]
 #   [ 2 2 ] ]
-dy = zero_volume_tensor()
+
+dy = zero_volume_tensor(device=P_y.device)
+
+# print(f"P_y.rank: {P_y.rank}, P_y.device: {P_y.device}, P_x.rank: {P_x.rank}, P_x.device: ",
+#       f"{P_x.device}, P_world.rank: {P_world.rank}, P_world.device: {P_world.device}\n")
+
 if P_y.active:
     y_local_shape = slicing.compute_subshape(P_y.shape,
                                              P_y.index,
                                              y_global_shape)
-    dy = np.zeros(y_local_shape) + P_y.rank + 1
-    dy = torch.from_numpy(dy)
-print(f"rank {P_world.rank}; index {P_y.index}; value {dy}")
+    dy = torch.zeros(*y_local_shape, device=P_y.device) + (P_y.rank + 1)
+
+
+print(f"rank {P_world.rank}; index {P_y.index}; value \n{dy}")
 
 # Apply the adjoint of the layer.
 #
@@ -105,4 +117,4 @@ print(f"rank {P_world.rank}; index {P_y.index}; value {dy}")
 #   [ 2 2 | 2 2 | 2 2 ] ]
 y.backward(dy)
 dx = x.grad
-print(f"rank {P_world.rank}; index {P_x.index}; value {dx}")
+print(f"rank {P_world.rank}; index {P_x.index}; value \n{dx}")

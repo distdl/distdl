@@ -103,8 +103,8 @@ class DistributedChannelConvBase(Module, ConvMixin):
         # Even inactive workers need some partition union
         P_union = self._distdl_backend.Partition()
 
-        if not (self.P_x.active or
-                self.P_y.active or
+        if not (self.P_x.active or  # noqa: W504
+                self.P_y.active or  # noqa: W504
                 self.P_w.active):
             return
 
@@ -126,7 +126,7 @@ class DistributedChannelConvBase(Module, ConvMixin):
         # Ensure that all workers have the full size and structure of P_w
         P_w_shape = None
         if P_union.rank == 0:
-            P_w_shape = np.array(P_w.shape, dtype=np.int)
+            P_w_shape = np.array(P_w.shape, dtype=int)
         P_w_shape = P_union.broadcast_data(P_w_shape, root=0)
 
         # Release the temporary resources
@@ -142,9 +142,9 @@ class DistributedChannelConvBase(Module, ConvMixin):
         # broadcasts.
         P_x_new_shape = []
         if self.P_x.active:
-            if(np.any(P_x.shape[2:] != P_w_shape[2:])):
+            if np.any(P_x.shape[2:] != P_w_shape[2:]):
                 raise ValueError("Spatial components of P_x and P_w must match.")
-            if(np.any(P_x.shape[2:] != np.ones(len(P_x.shape[2:])))):
+            if np.any(P_x.shape[2:] != np.ones(len(P_x.shape[2:]))):
                 raise ValueError("Spatial components of P_x must be 1 x ... x 1.")
             if P_w_shape[1] != P_x.shape[1]:
                 raise ValueError("Index 2 of P_w dimension must match input channel partition.")
@@ -164,9 +164,9 @@ class DistributedChannelConvBase(Module, ConvMixin):
         # broadcasts.
         P_y_new_shape = []
         if self.P_y.active:
-            if(np.any(P_y.shape[2:] != P_w_shape[2:])):
+            if np.any(P_y.shape[2:] != P_w_shape[2:]):
                 raise ValueError("Spatial components of P_y and P_w must match.")
-            if(np.any(P_y.shape[2:] != np.ones(len(P_y.shape[2:])))):
+            if np.any(P_y.shape[2:] != np.ones(len(P_y.shape[2:]))):
                 raise ValueError("Spatial components of P_y must be 1 x ... x 1.")
             if P_w_shape[0] != P_y.shape[1]:
                 raise ValueError("Index 1 of P_w dimension must match output channel partition.")
@@ -192,7 +192,8 @@ class DistributedChannelConvBase(Module, ConvMixin):
                                                  padding_mode=self.padding_mode,
                                                  dilation=self.dilation,
                                                  groups=self.groups,
-                                                 bias=self.use_bias)
+                                                 bias=self.use_bias,
+                                                 device=P_x.device)
             self.weight = self.conv_layer.weight
             self.bias = self.conv_layer.bias
             return
@@ -221,7 +222,8 @@ class DistributedChannelConvBase(Module, ConvMixin):
                                                  padding_mode=self.padding_mode,
                                                  dilation=self.dilation,
                                                  groups=groups,
-                                                 bias=self.stores_bias)
+                                                 bias=self.stores_bias,
+                                                 device=P_x.device)
 
         # Workers in P_w alias the conv layer to get their weight and perhaps
         # biases.  Every other worker doesn't have a weight or bias.
@@ -231,13 +233,13 @@ class DistributedChannelConvBase(Module, ConvMixin):
                 self.bias = self.conv_layer.bias
             else:
                 if self.use_bias:
-                    self.register_buffer('bias', zero_volume_tensor())
+                    self.register_buffer('bias', zero_volume_tensor(device=P_x.device))
                 else:
                     self.register_buffer('bias', None)
         else:
-            self.register_buffer('weight', zero_volume_tensor())
+            self.register_buffer('weight', zero_volume_tensor(device=P_x.device))
             if self.use_bias:
-                self.register_buffer('bias', zero_volume_tensor())
+                self.register_buffer('bias', zero_volume_tensor(device=P_x.device))
             else:
                 self.register_buffer('bias', None)
 
@@ -276,8 +278,8 @@ class DistributedChannelConvBase(Module, ConvMixin):
 
         # No setup is needed if the worker is not doing anything for this
         # layer.
-        if not (self.P_x.active or
-                self.P_y.active or
+        if not (self.P_x.active or  # noqa: W504
+                self.P_y.active or  # noqa: W504
                 self.P_w.active):
             return
 
@@ -330,10 +332,10 @@ class DistributedChannelConvBase(Module, ConvMixin):
 
         """
 
-        if not (self.P_x.active or
-                self.P_y.active or
+        if not (self.P_x.active or  # noqa: W504
+                self.P_y.active or  # noqa: W504
                 self.P_w.active):
-            return input.clone()
+            return input
 
         if self.serial:
             return self.conv_layer(input)

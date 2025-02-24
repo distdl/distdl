@@ -1,11 +1,10 @@
-import os
-
 import numpy as np
 import pytest
 import torch
 from adjoint_test import check_adjoint_test_tight
 
-use_cuda = 'USE_CUDA' in os.environ
+BACKEND_COMM = "mpi"
+BACKEND_ARRAY = "numpy"
 
 adjoint_parametrizations = []
 
@@ -18,8 +17,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-overlap-3D",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -29,8 +28,8 @@ adjoint_parametrizations.append(
         16,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-disjoint-3D",
         marks=[pytest.mark.mpi(min_size=16)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -40,8 +39,8 @@ adjoint_parametrizations.append(
         17,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-disjoint-inactive-3D",
         marks=[pytest.mark.mpi(min_size=17)]
-        )
     )
+)
 
 # Sequential functionality
 adjoint_parametrizations.append(
@@ -52,8 +51,8 @@ adjoint_parametrizations.append(
         1,  # passed to comm_split_fixture, required MPI ranks
         id="sequential-identity",
         marks=[pytest.mark.mpi(min_size=1)]
-        )
     )
+)
 
 # As a scatter
 adjoint_parametrizations.append(
@@ -64,8 +63,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-as_scatter-overlap-3D",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -75,8 +74,8 @@ adjoint_parametrizations.append(
         13,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-as_scatter-disjoint-3D",
         marks=[pytest.mark.mpi(min_size=13)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -86,8 +85,8 @@ adjoint_parametrizations.append(
         14,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-as_scatter-disjoint-inactive-3D",
         marks=[pytest.mark.mpi(min_size=14)]
-        )
     )
+)
 
 # As a gather
 adjoint_parametrizations.append(
@@ -98,8 +97,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-as_gather-overlap-3D",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -109,8 +108,8 @@ adjoint_parametrizations.append(
         13,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-as_gather-disjoint-3D",
         marks=[pytest.mark.mpi(min_size=13)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -120,8 +119,8 @@ adjoint_parametrizations.append(
         14,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-as_gather-disjoint-inactive-3D",
         marks=[pytest.mark.mpi(min_size=14)]
-        )
     )
+)
 
 
 # For example of indirect, see https://stackoverflow.com/a/28570677
@@ -141,12 +140,13 @@ def test_repartition_adjoint(barrier_fence_fixture,
 
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.repartition import Repartition
     from distdl.utilities.slicing import compute_subshape
     from distdl.utilities.torch import zero_volume_tensor
 
-    device = torch.device('cuda' if use_cuda else 'cpu')
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -163,10 +163,10 @@ def test_repartition_adjoint(barrier_fence_fixture,
 
     # The global tensor size is the same for x and y
     layer = Repartition(P_x, P_y, preserve_batch=False)
-    layer = layer.to(device)
+    layer = layer.to(P_x.device)
 
     # Forward Input
-    x = zero_volume_tensor(device=device)
+    x = zero_volume_tensor(device=P_x.device)
     if P_x.active:
         if balanced:
             x_local_shape = compute_subshape(P_x.shape,
@@ -179,17 +179,17 @@ def test_repartition_adjoint(barrier_fence_fixture,
             x_local_shape = quotient.copy()
             x_local_shape[loc] += remainder[loc]
 
-        x = torch.randn(*x_local_shape, device=device)
+        x = torch.randn(*x_local_shape, device=P_x.device)
 
     x.requires_grad = True
 
     # Adjoint Input
-    dy = zero_volume_tensor(device=device)
+    dy = zero_volume_tensor(device=P_x.device)
     if P_y.active:
         y_local_shape = compute_subshape(P_y.shape,
                                          P_y.index,
                                          x_global_shape)
-        dy = torch.randn(*y_local_shape, device=device)
+        dy = torch.randn(*y_local_shape, device=P_x.device)
 
     # y = F @ x
     y = layer(x)
@@ -218,7 +218,7 @@ def test_excepts_mismatched_partitions(barrier_fence_fixture,
 
     import numpy as np
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
     from distdl.nn.repartition import Repartition
 
     # Isolate the minimum needed ranks
@@ -237,7 +237,7 @@ def test_excepts_mismatched_partitions(barrier_fence_fixture,
     P_x_base = P_world.create_partition_inclusive(np.arange(0, in_size))
     P_x = P_x_base.create_cartesian_topology_partition(in_shape)
 
-    P_y_base = P_world.create_partition_inclusive(np.arange(P_world.size-out_size, P_world.size))
+    P_y_base = P_world.create_partition_inclusive(np.arange(P_world.size - out_size, P_world.size))
     P_y = P_y_base.create_cartesian_topology_partition(out_shape)
 
     with pytest.raises(ValueError) as e_info:  # noqa: F841
@@ -257,12 +257,13 @@ def test_excepts_mismatched_input_partition_tensor(barrier_fence_fixture,
     import numpy as np
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.repartition import Repartition
     from distdl.utilities.slicing import compute_subshape
     from distdl.utilities.torch import zero_volume_tensor
 
-    device = torch.device('cuda' if use_cuda else 'cpu')
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -282,20 +283,20 @@ def test_excepts_mismatched_input_partition_tensor(barrier_fence_fixture,
     P_x_base = P_world.create_partition_inclusive(np.arange(0, in_size))
     P_x = P_x_base.create_cartesian_topology_partition(in_shape)
 
-    P_y_base = P_world.create_partition_inclusive(np.arange(P_world.size-out_size, P_world.size))
+    P_y_base = P_world.create_partition_inclusive(np.arange(P_world.size - out_size, P_world.size))
     P_y = P_y_base.create_cartesian_topology_partition(out_shape)
 
     with pytest.raises(ValueError) as e_info:  # noqa: F841
         layer = Repartition(P_x, P_y)
-        layer = layer.to(device)
+        layer = layer.to(P_x.device)
 
         # Forward Input
-        x = zero_volume_tensor(device=device)
+        x = zero_volume_tensor(device=P_x.device)
         if P_x.active:
             x_local_shape = compute_subshape(P_x.shape,
                                              P_x.index,
                                              x_global_shape)
-            x = torch.randn(*x_local_shape, device=device)
+            x = torch.randn(*x_local_shape, device=P_x.device)
         x.requires_grad = True
 
         layer(x)
@@ -314,12 +315,13 @@ def test_excepts_mismatched_output_partition_tensor(barrier_fence_fixture,
     import numpy as np
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.repartition import Repartition
     from distdl.utilities.slicing import compute_subshape
     from distdl.utilities.torch import zero_volume_tensor
 
-    device = torch.device('cuda' if use_cuda else 'cpu')
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -339,20 +341,20 @@ def test_excepts_mismatched_output_partition_tensor(barrier_fence_fixture,
     P_x_base = P_world.create_partition_inclusive(np.arange(0, in_size))
     P_x = P_x_base.create_cartesian_topology_partition(in_shape)
 
-    P_y_base = P_world.create_partition_inclusive(np.arange(P_world.size-out_size, P_world.size))
+    P_y_base = P_world.create_partition_inclusive(np.arange(P_world.size - out_size, P_world.size))
     P_y = P_y_base.create_cartesian_topology_partition(out_shape)
 
     with pytest.raises(ValueError) as e_info:  # noqa: F841
         layer = Repartition(P_x, P_y)
-        layer = layer.to(device)
+        layer = layer.to(P_x.device)
 
         # Forward Input
-        x = zero_volume_tensor(device=device)
+        x = zero_volume_tensor(device=P_x.device)
         if P_x.active:
             x_local_shape = compute_subshape(P_x.shape,
                                              P_x.index,
                                              x_global_shape)
-            x = torch.randn(*x_local_shape, device=device)
+            x = torch.randn(*x_local_shape, device=P_x.device)
         x.requires_grad = True
 
         layer(x)
@@ -371,12 +373,13 @@ def test_excepts_mismatched_nondivisible_tensor(barrier_fence_fixture,
     import numpy as np
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.repartition import Repartition
     from distdl.utilities.slicing import compute_subshape
     from distdl.utilities.torch import zero_volume_tensor
 
-    device = torch.device('cuda' if use_cuda else 'cpu')
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -397,20 +400,20 @@ def test_excepts_mismatched_nondivisible_tensor(barrier_fence_fixture,
     P_x_base = P_world.create_partition_inclusive(np.arange(0, in_size))
     P_x = P_x_base.create_cartesian_topology_partition(in_shape)
 
-    P_y_base = P_world.create_partition_inclusive(np.arange(P_world.size-out_size, P_world.size))
+    P_y_base = P_world.create_partition_inclusive(np.arange(P_world.size - out_size, P_world.size))
     P_y = P_y_base.create_cartesian_topology_partition(out_shape)
 
     with pytest.raises(ValueError) as e_info:  # noqa: F841
         layer = Repartition(P_x, P_y)
-        layer = layer.to(device)
+        layer = layer.to(P_x.device)
 
         # Forward Input
-        x = zero_volume_tensor(device=device)
+        x = zero_volume_tensor(device=P_x.device)
         if P_x.active:
             x_local_shape = compute_subshape(P_x.shape,
                                              P_x.index,
                                              x_global_shape)
-            x = torch.randn(*x_local_shape, device=device)
+            x = torch.randn(*x_local_shape, device=P_x.device)
         x.requires_grad = True
 
         layer(x)
@@ -435,8 +438,8 @@ dtype_parametrizations.append(
         4,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-dtype-float32",
         marks=[pytest.mark.mpi(min_size=4)]
-        )
     )
+)
 
 # Test that it works with ints as well, can't compute gradient here
 dtype_parametrizations.append(
@@ -448,8 +451,8 @@ dtype_parametrizations.append(
         4,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-dtype-int32",
         marks=[pytest.mark.mpi(min_size=4)]
-        )
     )
+)
 
 # Also test doubles
 dtype_parametrizations.append(
@@ -461,8 +464,8 @@ dtype_parametrizations.append(
         4,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-dtype-float64",
         marks=[pytest.mark.mpi(min_size=4)]
-        )
     )
+)
 
 
 # For example of indirect, see https://stackoverflow.com/a/28570677
@@ -482,12 +485,13 @@ def test_repartition_dtype(barrier_fence_fixture,
 
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.repartition import Repartition
     from distdl.utilities.slicing import compute_subshape
     from distdl.utilities.torch import zero_volume_tensor
 
-    device = torch.device('cuda' if use_cuda else 'cpu')
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -504,15 +508,15 @@ def test_repartition_dtype(barrier_fence_fixture,
 
     # The global tensor size is the same for x and y
     layer = Repartition(P_x, P_y, preserve_batch=False)
-    layer = layer.to(device)
+    layer = layer.to(P_x.device)
 
     # Forward Input
-    x = zero_volume_tensor(dtype=dtype, device=device)
+    x = zero_volume_tensor(dtype=dtype, device=P_x.device)
     if P_x.active:
         x_local_shape = compute_subshape(P_x.shape,
                                          P_x.index,
                                          x_global_shape)
-        x = 10*torch.randn(*x_local_shape, device=device).to(dtype)
+        x = 10 * torch.randn(*x_local_shape, device=P_x.device).to(dtype)
 
     x.requires_grad = test_backward
     # y = F @ x
@@ -522,12 +526,12 @@ def test_repartition_dtype(barrier_fence_fixture,
 
     if test_backward:
         # Adjoint Input
-        dy = zero_volume_tensor(dtype=dtype, device=device)
+        dy = zero_volume_tensor(dtype=dtype, device=P_x.device)
         if P_y.active:
             y_local_shape = compute_subshape(P_y.shape,
                                              P_y.index,
                                              x_global_shape)
-            dy = 10*torch.randn(*y_local_shape, device=device).to(dtype)
+            dy = 10 * torch.randn(*y_local_shape, device=P_x.device).to(dtype)
 
         # dx = F* @ dy
         y.backward(dy)
@@ -552,8 +556,8 @@ identity_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-identity-2D",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 identity_parametrizations.append(
     pytest.param(
@@ -562,8 +566,8 @@ identity_parametrizations.append(
         4,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-identity-1D",
         marks=[pytest.mark.mpi(min_size=16)]
-        )
     )
+)
 
 
 # For example of indirect, see https://stackoverflow.com/a/28570677
@@ -581,12 +585,13 @@ def test_repartition_identity(barrier_fence_fixture,
 
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.repartition import Repartition
     from distdl.utilities.slicing import compute_subshape
     from distdl.utilities.torch import zero_volume_tensor
 
-    device = torch.device('cuda' if use_cuda else 'cpu')
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -602,10 +607,10 @@ def test_repartition_identity(barrier_fence_fixture,
 
     # The global tensor size is the same for x and y
     layer = Repartition(P_x, P_y, preserve_batch=False)
-    layer = layer.to(device)
+    layer = layer.to(P_x.device)
 
     # Forward Input
-    x = zero_volume_tensor(device=device)
+    x = zero_volume_tensor(device=P_x.device)
     if P_x.active:
         if balanced:
             x_local_shape = compute_subshape(P_x.shape,
@@ -618,17 +623,17 @@ def test_repartition_identity(barrier_fence_fixture,
             x_local_shape = quotient.copy()
             x_local_shape[loc] += remainder[loc]
 
-        x = torch.randn(*x_local_shape, device=device)
+        x = torch.randn(*x_local_shape, device=P_x.device)
 
     x.requires_grad = True
 
     # Adjoint Input
-    dy = zero_volume_tensor(device=device)
+    dy = zero_volume_tensor(device=P_x.device)
     if P_y.active:
         y_local_shape = compute_subshape(P_y.shape,
                                          P_y.index,
                                          x_global_shape)
-        dy = torch.randn(*y_local_shape, device=device)
+        dy = torch.randn(*y_local_shape, device=P_x.device)
 
     # y = F @ x
     y = layer(x)

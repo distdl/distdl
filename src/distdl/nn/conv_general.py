@@ -116,8 +116,8 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
 
         # Even inactive workers need some partition union
         self.P_union = self._distdl_backend.Partition()
-        if not (self.P_x.active or
-                self.P_y.active or
+        if not (self.P_x.active or  # noqa: W504
+                self.P_y.active or  # noqa: W504
                 self.P_w.active):
             return
 
@@ -142,7 +142,7 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
         # Ensure that all workers have the full size and structure of P_w
         P_w_shape = None
         if self.P_union.rank == 0:
-            P_w_shape = np.array(P_w.shape, dtype=np.int)
+            P_w_shape = np.array(P_w.shape, dtype=int)
         P_w_shape = self.P_union.broadcast_data(P_w_shape, root=0)
 
         P_co = P_w_shape[0]
@@ -154,7 +154,7 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
         # with broadcasts.
         P_x_new_shape = []
         if self.P_x.active:
-            if(np.any(P_x.shape[2:] != P_w_shape[2:])):
+            if np.any(P_x.shape[2:] != P_w_shape[2:]):
                 raise ValueError("Spatial components of P_x and P_w must match.")
             if P_w_shape[1] != P_x.shape[1]:
                 raise ValueError("Index 2 of P_w dimension must match input channel partition.")
@@ -174,7 +174,7 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
         # with broadcasts.
         P_y_new_shape = []
         if self.P_y.active:
-            if(np.any(P_y.shape[2:] != P_w_shape[2:])):
+            if np.any(P_y.shape[2:] != P_w_shape[2:]):
                 raise ValueError("Spatial components of P_y and P_w must match.")
             if P_w_shape[0] != P_y.shape[1]:
                 raise ValueError("Index 1 of P_w dimension must match output channel partition.")
@@ -202,7 +202,8 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
                                                  padding_mode=self.padding_mode,
                                                  dilation=self.dilation,
                                                  groups=self.groups,
-                                                 bias=self.use_bias)
+                                                 bias=self.use_bias,
+                                                 device=P_x.device)
             self.weight = self.conv_layer.weight
             self.bias = self.conv_layer.bias
             return
@@ -216,12 +217,12 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
             # We will be using global padding to compute local padding,
             # so expand it to a numpy array
             global_padding = np.pad(self.padding,
-                                    pad_width=(dims-len(self.padding), 0),
+                                    pad_width=(dims - len(self.padding), 0),
                                     mode='constant',
                                     constant_values=0)
             self.global_padding = global_padding
 
-            pad_left_right = self.global_padding.reshape((dims, 1)) + np.zeros((dims, 2), dtype=np.int)
+            pad_left_right = self.global_padding.reshape((dims, 1)) + np.zeros((dims, 2), dtype=int)
             self.local_padding = self._compute_local_padding(pad_left_right)
 
         # Workers can either store the learnable weights and bias, or they
@@ -246,7 +247,7 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
 
             P_wr_base = self.P_w.create_partition_inclusive(w_root_subset)
             # ones are needed so the broadcast will work
-            self.P_wr = P_wr_base.create_cartesian_topology_partition([P_co, P_ci] + [1]*len(P_spatial))
+            self.P_wr = P_wr_base.create_cartesian_topology_partition([P_co, P_ci] + [1] * len(P_spatial))
             self.stores_weight = self.P_wr.active
 
             # Release temporary resources
@@ -279,7 +280,7 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
 
             P_br_base = self.P_w.create_partition_inclusive(b_root_subset)
             # ones are needed so the broadcast will work
-            self.P_br = P_br_base.create_cartesian_topology_partition([P_co] + [1] + [1]*len(P_spatial))
+            self.P_br = P_br_base.create_cartesian_topology_partition([P_co] + [1] + [1] * len(P_spatial))
             self.stores_bias = self.P_br.active and self.use_bias
 
             # Release temporary resources
@@ -298,14 +299,15 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
                                                  padding_mode='zeros',
                                                  dilation=self.dilation,
                                                  groups=groups,
-                                                 bias=self.receives_bias)
+                                                 bias=self.receives_bias,
+                                                 device=P_x.device)
 
             # If we store the weight it is a learnable parameter iff it is
             # learnable by default in the layer, which it is.
             if self.stores_weight:
                 self.weight = torch.nn.Parameter(self.conv_layer.weight.detach())
             else:
-                self.register_buffer('weight', zero_volume_tensor())
+                self.register_buffer('weight', zero_volume_tensor(device=P_x.device))
             # This always exists so we can copy the property
             self.weight.requires_grad = self.conv_layer.weight.requires_grad
 
@@ -322,7 +324,7 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
                 self.bias = torch.nn.Parameter(self.conv_layer.bias.detach())
             else:
                 if self.use_bias:
-                    self.register_buffer('bias', zero_volume_tensor())
+                    self.register_buffer('bias', zero_volume_tensor(device=P_x.device))
                 else:
                     self.register_buffer('bias', None)
             # This does not always exist, but when it does we can copy the
@@ -338,9 +340,9 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
 
         else:
             # Workers not in P_w don't have a weight or bias.
-            self.register_buffer('weight', zero_volume_tensor())
+            self.register_buffer('weight', zero_volume_tensor(device=P_x.device))
             if self.use_bias:
-                self.register_buffer('bias', zero_volume_tensor())
+                self.register_buffer('bias', zero_volume_tensor(device=P_x.device))
             else:
                 self.register_buffer('bias', None)
 
@@ -358,10 +360,10 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
         # input and output partitions because it is needed to construct the
         # halos.  Rank 0 in the union shares it with everyone.
         if self.P_union.rank == 0:
-            self.conv_kernel_size = np.array(self.conv_layer.kernel_size, dtype=np.int)
-            self.conv_stride = np.array(self.conv_layer.stride, dtype=np.int)
-            self.conv_padding = np.array(self.conv_layer.padding, dtype=np.int)
-            self.conv_dilation = np.array(self.conv_layer.dilation, dtype=np.int)
+            self.conv_kernel_size = np.array(self.conv_layer.kernel_size, dtype=int)
+            self.conv_stride = np.array(self.conv_layer.stride, dtype=int)
+            self.conv_padding = np.array(self.conv_layer.padding, dtype=int)
+            self.conv_dilation = np.array(self.conv_layer.dilation, dtype=int)
         self.conv_kernel_size = self.P_union.broadcast_data(self.conv_kernel_size, root=0)
         self.conv_stride = self.P_union.broadcast_data(self.conv_stride, root=0)
         self.conv_padding = self.P_union.broadcast_data(self.conv_padding, root=0)
@@ -418,8 +420,8 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
 
         """
 
-        if not (self.P_x.active or
-                self.P_y.active or
+        if not (self.P_x.active or  # noqa: W504
+                self.P_y.active or  # noqa: W504
                 self.P_w.active):
             return
 
@@ -437,7 +439,7 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
             x_local_structure = TensorStructure(input[0])
             x_global_shape = x_global_structure.shape
             x_local_shape = x_local_structure.shape
-            x_global_shape_after_pad = x_global_shape + 2*self.global_padding
+            x_global_shape_after_pad = x_global_shape + 2 * self.global_padding
             x_local_shape_after_pad = x_local_shape + np.sum(self.local_padding, axis=1, keepdims=False)
             x_local_structure_after_pad = TensorStructure(input[0])
             x_local_structure_after_pad.shape = x_local_shape_after_pad
@@ -526,7 +528,7 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
         """
         if self.P_x.active:
             should_pad_left = [k == 0 for k in self.P_x.index]
-            should_pad_right = [k == d-1 for k, d in zip(self.P_x.index, self.P_x.shape)]
+            should_pad_right = [k == d - 1 for k, d in zip(self.P_x.index, self.P_x.shape)]
             should_pad = np.stack((should_pad_left, should_pad_right), axis=1)
             local_padding = np.where(should_pad, padding, 0)
             return local_padding
@@ -543,10 +545,10 @@ class DistributedGeneralConvBase(Module, HaloMixin, ConvMixin):
 
         """
 
-        if not (self.P_x.active or
-                self.P_y.active or
+        if not (self.P_x.active or  # noqa: W504
+                self.P_y.active or  # noqa: W504
                 self.P_w.active):
-            return input.clone()
+            return input
 
         if self.serial:
             return self.conv_layer(input)

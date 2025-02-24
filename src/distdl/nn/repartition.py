@@ -72,7 +72,7 @@ class Repartition(Module):
         # Back-end specific buffer manager for economic buffer allocation
         if buffer_manager is None:
             buffer_manager = self._distdl_backend.BufferManager()
-        elif type(buffer_manager) is not self._distdl_backend.BufferManager:
+        elif not isinstance(buffer_manager, self._distdl_backend.BufferManager):
             raise ValueError("Buffer manager type does not match backend.")
         self.buffer_manager = buffer_manager
 
@@ -90,7 +90,7 @@ class Repartition(Module):
         # so that data can be copied across them.
         P_union = self._distdl_backend.Partition()
         if P_x.active or P_y.active:
-            P_union = P_x.create_partition_union(P_y)
+            P_union = P_x.create_partition_union(P_y, initialize_backend_comm=True)
         self.P_union = P_union
 
         # Setup these variables incase the current worker is inactive in
@@ -120,14 +120,17 @@ class Repartition(Module):
         # Share the two indices with every worker in the union.  The first
         # column of data contains the source index and the second contains
         # the destination index.
-        data = np.array([P_x.rank if P_x.active else -1], dtype=np.int)
+        data = np.array([P_x.rank if P_x.active else -1], dtype=int)
         self.P_x_ranks = P_union.allgather_data(data)
 
-        data = np.array([P_y.rank if P_y.active else -1], dtype=np.int)
+        data = np.array([P_y.rank if P_y.active else -1], dtype=int)
         self.P_y_ranks = P_union.allgather_data(data)
 
         # Get some types and functions from the back-end
-        self.allocate_repartition_buffers = self._distdl_backend.repartition.allocate_repartition_buffers
+        self.allocate_repartition_buffers = self._distdl_backend.buffer_allocator.allocate_repartition_buffers
+
+    def extra_repr(self) -> str:
+        return f'P_x.shape={self.P_x.shape}, P_y.shape={self.P_y.shape}'
 
     def _distdl_module_setup(self, input):
         r"""Repartition module setup function.
@@ -213,14 +216,15 @@ class Repartition(Module):
         # have input data.  It is possible to have both input and output data,
         # either input or output data, or neither.  Hence the active guard.
         if self.P_x.active:
-            x_slice = tuple([slice(i, i+1) for i in self.P_x.index] + [slice(None)])
+            x_slice = tuple([slice(i, i + 1) for i in self.P_x.index] + [slice(None)])
+            # ToDO: We have equivallent squeeze() in cupy - check later
             x_start_index = x_subtensor_start_indices[x_slice].squeeze()
             x_stop_index = x_subtensor_stop_indices[x_slice].squeeze()
 
             # Compute our overlaps for each output subpartition.
             for rank, P_y_index in enumerate(range_index(self.P_y_shape)):
 
-                y_slice = tuple([slice(i, i+1) for i in P_y_index] + [slice(None)])
+                y_slice = tuple([slice(i, i + 1) for i in P_y_index] + [slice(None)])
                 y_start_index = y_subtensor_start_indices[y_slice].squeeze()
                 y_stop_index = y_subtensor_stop_indices[y_slice].squeeze()
 
@@ -231,13 +235,18 @@ class Repartition(Module):
                     sh = compute_nd_slice_shape(sl)
                     # If it is a self-copy, mark it so we don't have to create
                     # a potentially large buffer
+                    # ToDO: index is only a field, but is it on the device? - done
+                    # ToDO: Is it needed to use cupy.all() ? - done
                     if self.P_y.active and np.all(P_y_index == self.P_y.index):
                         partner = "self"
                     # Otherwise, reverse the mapping to get the output
                     # partner's rank in the common partition.
                     else:
+                        # ToDO: The same question as cupy.all() - done
                         partner = np.where(self.P_y_ranks == rank)[0][0]
 
+                    # ToDO: We don't have ndarray.append in cupy, instead we have cupy.append,
+                    # ToDO: so the buffers should be appended using different calls on cupy.append(arr, values)
                     self.P_x_to_y_overlaps.append((sl, sh, partner))
 
                 else:
@@ -246,14 +255,14 @@ class Repartition(Module):
         # We only need to obtain data from the input partition if we actually
         # have output data.
         if self.P_y.active:
-            y_slice = tuple([slice(i, i+1) for i in self.P_y.index] + [slice(None)])
+            y_slice = tuple([slice(i, i + 1) for i in self.P_y.index] + [slice(None)])
             y_start_index = y_subtensor_start_indices[y_slice].squeeze()
             y_stop_index = y_subtensor_stop_indices[y_slice].squeeze()
 
             # Compute our overlaps for each input subpartition.
             for rank, P_x_index in enumerate(range_index(self.P_x_shape)):
 
-                x_slice = tuple([slice(i, i+1) for i in P_x_index] + [slice(None)])
+                x_slice = tuple([slice(i, i + 1) for i in P_x_index] + [slice(None)])
                 x_start_index = x_subtensor_start_indices[x_slice].squeeze()
                 x_stop_index = x_subtensor_stop_indices[x_slice].squeeze()
 
@@ -264,11 +273,13 @@ class Repartition(Module):
                     sh = compute_nd_slice_shape(sl)
                     # If it is a self-copy, mark it so we don't have to create
                     # a potentially large buffer
+                    # ToDO: same as before - done
                     if self.P_x.active and np.all(P_x_index == self.P_x.index):
                         partner = "self"
                     # Otherwise, reverse the mapping to get the output
                     # partner's rank in the common partition.
                     else:
+                        # ToDO: same as before - done
                         partner = np.where(self.P_x_ranks == rank)[0][0]
 
                     self.P_y_to_x_overlaps.append((sl, sh, partner))
@@ -343,7 +354,7 @@ class Repartition(Module):
         # If this worker is not active for the input or output, then the input
         # should be a zero-volume tensor, and the output should be the same.
         if not (self.P_x.active or self.P_y.active):
-            return input.clone()
+            return input
 
         return Function.apply(input,
                               self.P_union,
