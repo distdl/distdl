@@ -30,10 +30,11 @@ autosectionlabel_prefix_document = True
 source_suffix = '.rst'
 master_doc = 'index'
 project = 'DistDL'
-year = '2020'
-author = 'Russell J. Hewett'
-copyright = '{0}, {1}'.format(year, author)
-version = release = '0.5.0-dev'
+year = '2025'
+author = 'Russell J. Hewett, Philipp A. Witte'
+company = 'DistDL'
+copyright = '{0}, {1}'.format(year, company)
+version = release = '0.5.0'
 
 pygments_style = 'trac'
 # templates_path = ['.']
@@ -53,7 +54,7 @@ html_use_smartypants = True
 html_last_updated_fmt = '%b %d, %Y'
 html_split_index = False
 html_sidebars = {
-   '**': ['searchbox.html', 'globaltoc.html', 'sourcelink.html'],
+    '**': ['searchbox.html', 'globaltoc.html', 'sourcelink.html'],
 }
 html_short_title = '%s-%s' % (project, version)
 
@@ -136,7 +137,7 @@ def _fixup_napoleon_numpydoc():
         fields = self._consume_fields()
         pos_fields, kw_fields = self._process_optional_params(fields)
         return self.format_fields(
-                _('Other Parameters'), pos_fields + kw_fields)
+            _('Other Parameters'), pos_fields + kw_fields)
 
     NumpyDocstring._process_optional_params = _process_optional_params
     NumpyDocstring._parse_parameters_section = _parse_parameters_section

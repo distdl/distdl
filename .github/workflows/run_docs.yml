@@ -10,25 +10,36 @@ on:
 
 jobs:
   docs_build:
+    permissions:
+      contents: read
+      pull-requests: write
     name: build
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ['3.6']
+        python-version: ['3.8']
+        mpi: ['mpich']
 
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v3
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v2
+      uses: actions/setup-python@v3
       with:
         python-version: ${{ matrix.python-version }}
     - name: Pre-installation
       run: |
         python --version
         uname -a
+    - name: Install MPI (${{ matrix.mpi }})
+      run: |
+        python --version
+        uname -a
+        lsb_release -a || true
+        bash ci/mpi/install-mpi.sh ${{ matrix.mpi }}
+        if [[ ${{ matrix.mpi }} == "mpich"   ]]; then mpichversion; fi
     - name: Install installer dependencies
       run: |
-        python -mpip install --progress-bar=off tox -rci/requirements.txt
+        python -mpip install --progress-bar=off tox pip virtualenv
         virtualenv --version
         pip --version
         tox --version

@@ -1,8 +1,11 @@
+from contextlib import nullcontext
+
 import torch
 
-from distdl.backends.mpi.tensor_comm import assemble_global_tensor_structure
+from distdl.backends.common.tensor_comm import assemble_global_tensor_structure
 from distdl.nn.broadcast import Broadcast
 from distdl.nn.module import Module
+from distdl.nn.repartition import Repartition
 from distdl.nn.sum_reduce import SumReduce
 from distdl.utilities.slicing import compute_start_index
 from distdl.utilities.slicing import compute_stop_index
@@ -15,7 +18,6 @@ class DistributedBatchNorm(Module):
 
     Applies Batch Normalization using mini-batch statistics.
     This layer is a distributed and generalized version of the PyTorch BatchNormNd layers.
-    Currently, parallelism is supported in all dimensions except the feature dimension (dimension 2).
 
     Parameters
     ----------
@@ -40,12 +42,17 @@ class DistributedBatchNorm(Module):
         and when set to False, this module does not track such statistics and uses batch statistics
         instead in both training and eval modes if the running mean and variance are None.
         Default is True.
+    scale_backward : Union[int, slice], optional
+        Scale backward pass for AllGather operation by no. of workers along the given
+        dimension. Default is None.
     """
 
     def __init__(self, P_x,
                  num_features, eps=1e-05, momentum=0.1, affine=True,
-                 track_running_stats=True):
+                 track_running_stats=True, device=None, dtype=None,
+                 collect_state=False, scale_backward=None):
         super(DistributedBatchNorm, self).__init__()
+
         self.num_dimensions = len(P_x.shape)
         if self.num_dimensions < 2:
             raise ValueError('Number of dimensions of P_x should be at least 2.')
@@ -55,6 +62,11 @@ class DistributedBatchNorm(Module):
         self.affine = affine
         self.track_running_stats = track_running_stats
         self.inputs_seen = 0
+        self.collect_state = collect_state
+
+        if device is None:
+            device = P_x.device
+        factory_kwargs = {'device': device, 'dtype': dtype}
 
         # Determine the size of the local trainable parameters (this is a bit of a hack)
         possible_input_shape = P_x.shape.tolist()
@@ -82,23 +94,113 @@ class DistributedBatchNorm(Module):
         P_sum_base.deactivate()
 
         if self.track_running_stats:
-            self.register_buffer('running_mean', torch.zeros(internal_data_shape))
-            self.register_buffer('running_var', torch.ones(internal_data_shape))
+            self.register_buffer('running_mean', torch.zeros(internal_data_shape, **factory_kwargs))
+            self.register_buffer('running_var', torch.ones(internal_data_shape, **factory_kwargs))
         else:
             self.running_mean = None
             self.running_var = None
 
         self.sr = SumReduce(P_x, self.P_sum)
         self.bc = Broadcast(self.P_sum, P_x)
-        self.bc_affine = Broadcast(self.P_sum, P_x)
+        self.bc_affine = Broadcast(self.P_sum, P_x, scale_backward=scale_backward)
 
         if self.affine:
             if self.P_sum.active:
-                self.gamma = torch.nn.Parameter(torch.ones(internal_data_shape))
-                self.beta = torch.nn.Parameter(torch.zeros(internal_data_shape))
+                self.gamma = torch.nn.Parameter(torch.ones(internal_data_shape, **factory_kwargs))
+                self.beta = torch.nn.Parameter(torch.zeros(internal_data_shape, **factory_kwargs))
             else:
-                self.register_buffer('gamma', zero_volume_tensor(requires_grad=True))
-                self.register_buffer('beta', zero_volume_tensor(requires_grad=True))
+                self.register_buffer('gamma', zero_volume_tensor(device=device, requires_grad=True))
+                self.register_buffer('beta', zero_volume_tensor(device=device, requires_grad=True))
+
+            # Buffers for weight prefetching
+            self.gamma_buffer = None
+            self.beta_buffer = None
+
+            # CUDA streams for weight prefetching
+            if not self.P_x.device == 'cpu':
+                self.stream_context = nullcontext  # ppe.cuda.stream TODO Fix
+                self.stream_gamma = torch.cuda.Stream(device=self.P_x.device)
+                self.stream_beta = torch.cuda.Stream(device=self.P_x.device)
+            else:
+                self.stream_context = nullcontext
+                self.stream_gamma = None
+                self.stream_beta = None
+
+        # State dict hooks for gather/scattering distributed weights
+        self._register_state_dict_hook(self.gather_state_dict)
+        self._register_load_state_dict_pre_hook(self.scatter_state_dict)
+
+        # Functions to collect/scatter weights
+        P_root_base = self.P_sum.create_partition_inclusive([0])
+        self.P_root = P_root_base.create_cartesian_topology_partition([1] * self.P_sum.dim)
+        if self.affine:
+            self.gather_affine = Repartition(self.P_sum, self.P_root, preserve_batch=False)
+            self.scatter_affine = Repartition(self.P_root, self.P_sum, preserve_batch=False)
+
+    def extra_repr(self) -> str:
+        return f'num_features={self.num_features}'
+
+    def gather_state_dict(self, module, destination, prefix, *args):
+        if self.collect_state and self.P_x.active:
+            if self.affine:
+
+                # Collect parameters
+                beta_key = next(reversed(destination))
+                beta = self.gather_affine(destination.pop(beta_key))
+
+                gamma_key = next(reversed(destination))
+                gamma = self.gather_affine(destination.pop(gamma_key))
+
+            # Remove entries for running stats everywhere but from root
+            if not self.P_root.active and self.track_running_stats:
+
+                mean_key = next(iter(destination))
+                destination.pop(mean_key)
+
+                var_key = next(iter(destination))
+                destination.pop(var_key)
+
+            # On root, keep track of collected parameters
+            if self.P_root.active and self.affine:
+                destination[gamma_key] = gamma
+                destination[beta_key] = beta
+
+        return destination
+
+    def scatter_state_dict(self, destination, prefix, *args):
+        if self.collect_state and self.P_x.active:
+            if self.affine:
+
+                # Scatter parameters
+                gamma_key = next(iter(destination))
+                gamma = destination.pop(gamma_key)
+
+                beta_key = next(iter(destination))
+                beta = destination.pop(beta_key)
+
+                if self.P_sum.active:
+                    gamma = self.scatter_affine(gamma)
+                    beta = self.scatter_affine(beta)
+                else:
+                    gamma = zero_volume_tensor(device=self.P_x.device, requires_grad=True, dtype=gamma.dtype)
+                    beta = zero_volume_tensor(device=self.P_x.device, requires_grad=True, dtype=beta.dtype)
+
+            # Load statitics on all ranks
+            mean_key = next(iter(destination))
+            mean = destination.pop(mean_key)
+
+            var_key = next(iter(destination))
+            var = destination.pop(var_key)
+
+            destination[var_key] = var
+            destination[mean_key] = mean
+
+            # Replace with zero-volume tensors
+            if self.affine:
+                destination[beta_key] = beta
+                destination[gamma_key] = gamma
+
+        return destination
 
     def _distdl_module_setup(self, input):
         r"""Distributed batch norm module setup function.
@@ -185,6 +287,21 @@ class DistributedBatchNorm(Module):
                 self.running_var = (var + self.inputs_seen * self.running_var) / (self.inputs_seen + 1)
                 self.inputs_seen += 1
 
+    def prefetch_weights(self):
+        if self.P_x.size == 1:
+            return
+        if self.stream_gamma is not None:
+            with self.stream_context(self.stream_gamma):
+                self.gamma_buffer = self.bc_affine(self.gamma)
+        else:
+            self.gamma_buffer = self.bc_affine(self.gamma)
+
+        if self.stream_beta is not None:
+            with self.stream_context(self.stream_beta):
+                self.beta_buffer = self.bc_affine(self.beta)
+        else:
+            self.beta_buffer = self.bc_affine(self.beta)
+
     def forward(self, input):
         r"""Forward function interface.
 
@@ -226,8 +343,18 @@ class DistributedBatchNorm(Module):
 
         # scale and shift
         if self.affine:
-            gamma = self.bc_affine(self.gamma)
-            beta = self.bc_affine(self.beta)
+            if self.gamma_buffer is None:
+                gamma = self.bc_affine(self.gamma)
+                beta = self.bc_affine(self.beta)
+            else:
+                gamma = self.gamma_buffer
+                beta = self.beta_buffer
+                self.gamma_buffer = None
+                self.beta_buffer = None
+            if self.stream_gamma is not None and self.stream_beta is not None:
+                torch.cuda.current_stream().wait_stream(self.stream_gamma)
+                torch.cuda.current_stream().wait_stream(self.stream_beta)
+
             x = gamma * x + beta
 
         return x

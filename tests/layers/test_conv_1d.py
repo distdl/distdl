@@ -2,6 +2,9 @@ import numpy as np
 import pytest
 from adjoint_test import check_adjoint_test_tight
 
+BACKEND_COMM = "mpi"
+BACKEND_ARRAY = "numpy"
+
 adjoint_parametrizations = []
 
 # Main functionality
@@ -12,8 +15,8 @@ adjoint_parametrizations.append(
         3,  # passed to comm_split_fixture, required MPI ranks
         id="distributed",
         marks=[pytest.mark.mpi(min_size=3)]
-        )
     )
+)
 
 
 # For example of indirect, see https://stackoverflow.com/a/28570677
@@ -30,10 +33,13 @@ def test_simple_conv1d_adjoint_input(barrier_fence_fixture,
     import numpy as np
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.conv_feature import DistributedFeatureConv1d
     from distdl.utilities.slicing import compute_subshape
     from distdl.utilities.torch import zero_volume_tensor
+
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -50,21 +56,22 @@ def test_simple_conv1d_adjoint_input(barrier_fence_fixture,
     layer = DistributedFeatureConv1d(P_x,
                                      in_channels=x_global_shape[1],
                                      out_channels=10,
-                                     kernel_size=[3], bias=False)
+                                     kernel_size=[3], bias=False
+                                     ).to(P_world.device)
 
-    x = zero_volume_tensor(x_global_shape[0])
+    x = zero_volume_tensor(x_global_shape[0], device=P_world.device)
     if P_x.active:
         x_local_shape = compute_subshape(P_x.shape,
                                          P_x.index,
                                          x_global_shape)
-        x = torch.randn(*x_local_shape)
+        x = torch.randn(*x_local_shape, device=P_world.device)
     x.requires_grad = True
 
     y = layer(x)
 
-    dy = zero_volume_tensor(x_global_shape[0])
+    dy = zero_volume_tensor(x_global_shape[0], device=P_world.device)
     if P_x.active:
-        dy = torch.randn(*y.shape)
+        dy = torch.randn(*y.shape, device=P_world.device)
 
     y.backward(dy)
     dx = x.grad
@@ -95,10 +102,13 @@ def test_simple_conv1d_adjoint_weight(barrier_fence_fixture,
     import numpy as np
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.conv_feature import DistributedFeatureConv1d
     from distdl.utilities.slicing import compute_subshape
     from distdl.utilities.torch import zero_volume_tensor
+
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -115,21 +125,22 @@ def test_simple_conv1d_adjoint_weight(barrier_fence_fixture,
     layer = DistributedFeatureConv1d(P_x,
                                      in_channels=x_global_shape[1],
                                      out_channels=10,
-                                     kernel_size=[3], bias=False)
+                                     kernel_size=[3], bias=False
+                                     ).to(P_world.device)
 
-    x = zero_volume_tensor(x_global_shape[0])
+    x = zero_volume_tensor(x_global_shape[0], device=P_world.device)
     if P_x.active:
         x_local_shape = compute_subshape(P_x.shape,
                                          P_x.index,
                                          x_global_shape)
-        x = torch.randn(*x_local_shape)
+        x = torch.randn(*x_local_shape, device=P_world.device)
     x.requires_grad = True
 
     y = layer(x)
 
-    dy = zero_volume_tensor(x_global_shape[0])
+    dy = zero_volume_tensor(x_global_shape[0], device=P_world.device)
     if P_x.active:
-        dy = torch.randn(*y.shape)
+        dy = torch.randn(*y.shape, device=P_world.device)
 
     y.backward(dy)
 
@@ -163,10 +174,13 @@ def test_simple_conv1d_adjoint_bias(barrier_fence_fixture,
     import numpy as np
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.conv_feature import DistributedFeatureConv1d
     from distdl.utilities.slicing import compute_subshape
     from distdl.utilities.torch import zero_volume_tensor
+
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -183,21 +197,22 @@ def test_simple_conv1d_adjoint_bias(barrier_fence_fixture,
     layer = DistributedFeatureConv1d(P_x,
                                      in_channels=x_global_shape[1],
                                      out_channels=10,
-                                     kernel_size=[3], bias=True)
+                                     kernel_size=[3], bias=True
+                                     ).to(P_world.device)
 
-    x = zero_volume_tensor(x_global_shape[0])
+    x = zero_volume_tensor(x_global_shape[0], device=P_world.device)
     if P_x.active:
         x_local_shape = compute_subshape(P_x.shape,
                                          P_x.index,
                                          x_global_shape)
-        x = torch.zeros(*x_local_shape)
+        x = torch.zeros(*x_local_shape, device=P_world.device)
     x.requires_grad = True
 
     y = layer(x)
 
-    dy = zero_volume_tensor(x_global_shape[0])
+    dy = zero_volume_tensor(x_global_shape[0], device=P_world.device)
     if P_x.active:
-        dy = torch.randn(*y.shape)
+        dy = torch.randn(*y.shape, device=P_world.device)
 
     y.backward(dy)
 

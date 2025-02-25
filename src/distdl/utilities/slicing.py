@@ -16,12 +16,27 @@ def compute_subshape(P_shape, index, shape):
     return subshape
 
 
+def compute_subshape_along_axis(P_shape, index, shape, axis):
+
+    P_shape = np.atleast_1d(P_shape)
+    index = np.atleast_1d(index)
+    shape = np.atleast_1d(shape)
+    axis = np.atleast_1d(axis)
+
+    subshape = np.copy(shape)
+    subshape[axis] = shape[axis] // P_shape[axis]
+    if index[axis] < shape[axis] % P_shape[axis]:
+        subshape[axis] += 1
+
+    return subshape
+
+
 def compute_start_index(P_shape, index, shape):
 
     P_shape = np.atleast_1d(P_shape)
     index = np.atleast_1d(index)
     shape = np.atleast_1d(shape)
-    start_index = (shape // P_shape)*index
+    start_index = (shape // P_shape) * index
     start_index += np.minimum(index, shape % P_shape)
 
     return start_index
@@ -92,7 +107,7 @@ def compute_partition_intersection(P_x_r_shape,
 
 def compute_nd_slice_volume(slices):
 
-    return np.prod([s.stop-s.start for s in slices])
+    return np.prod([s.stop - s.start for s in slices])
 
 
 def compute_nd_slice_shape(slices):
@@ -112,7 +127,7 @@ def compute_nd_slice_shape(slices):
 
     """
 
-    return tuple([s.stop-s.start for s in slices])
+    return tuple([s.stop - s.start for s in slices])
 
 
 def range_index(shape):
@@ -220,3 +235,39 @@ def assemble_index_filter(index, dims, invert=False):
         return tuple([index[k] if k not in dims else None for k in range(len(index))])
     else:
         return tuple([index[k] if k in dims else None for k in range(len(index))])
+
+
+def get_rearrange_ordering(num_dims, axis):
+    r"""Returns the original and new orderings of a tensor for the einops.rearrange
+    function. The new ordering is equal to the original ordering, but moves the
+    dimension specified by axis to the front.
+
+    Parameters
+    ----------
+
+    num_dims : int
+        The number of dimensions of the tensor.
+    axis : int
+        The axis along which the tensor is all-gathered/reduce-scattered.
+
+    Returns
+    -------
+    expanded_order : str
+        The original ordering of the tensor with the partition dimension prepended.
+    new_order : str
+        The new ordering of the tensor in which the partition dimension is merged
+        with the dimension specified by axis.
+    """
+
+    # Create string representations of the original and new orders
+    orig_order = list(map(chr, range(97, 97 + num_dims)))   # list of alphabetical letters
+    new_order = orig_order.copy()
+
+    # Orig order
+    expanded_order = 'p ' + ' '.join(orig_order)
+
+    # New order
+    new_order[axis] = '(p ' + new_order[axis] + ')'
+    new_order = ' '.join(new_order)
+
+    return expanded_order, new_order

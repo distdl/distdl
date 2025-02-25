@@ -46,12 +46,14 @@ class Broadcast(Module):
         Transpose the output partition prior to the broadcast.
     preserve_batch : bool, optional
         Indicates if batch size should be preserved for zero-volume outputs.
+    scale_backward: Union[int, slice], optional
+        Scale the backward pass by the number of workers along the given dimension(s).
 
     """
 
     def __init__(self, P_x, P_y,
                  transpose_src=False, transpose_dest=False,
-                 preserve_batch=True):
+                 preserve_batch=True, scale_backward=None):
 
         super(Broadcast, self).__init__()
 
@@ -74,7 +76,7 @@ class Broadcast(Module):
         self.identity = False
 
         # Partition for sharing copy of local data.
-        self.P_send = self._distdl_backend.Partition()
+        self.P_send = self._distdl_backend.Partition()  # None?
 
         # Partition for receiving copy of local data.
         self.P_recv = self._distdl_backend.Partition()
@@ -90,6 +92,9 @@ class Broadcast(Module):
         self._distdl_is_setup = False
         self._input_tensor_structure = TensorStructure()
 
+        # Scale the backward pass by the number of workers along given dimension.
+        self.scale_backward = scale_backward
+
         # The identity case is if the partitions are of size 1,
         # or they are the same partition and neither is tranposed,
         # or they are the same partition and both are transposed.
@@ -99,6 +104,9 @@ class Broadcast(Module):
             elif (self.transpose_dest and self.transpose_src) or \
                  (not self.transpose_dest and not self.transpose_src):
                 self.identity = True
+
+    def extra_repr(self) -> str:
+        return f'P_x.shape={self.P_x.shape}, P_y.shape={self.P_y.shape}'
 
     def _distdl_module_setup(self, input):
         r"""Broadcast module setup function.
@@ -125,7 +133,8 @@ class Broadcast(Module):
         if not self.identity:
             bcast_partitions = self.P_x.create_broadcast_partition_to(self.P_y,
                                                                       self.transpose_src,
-                                                                      self.transpose_dest)
+                                                                      self.transpose_dest,
+                                                                      initialize_backend_comm=True)
             self.P_send = bcast_partitions[0]
             self.P_recv = bcast_partitions[1]
 
@@ -196,16 +205,17 @@ class Broadcast(Module):
         # If this is an identity operation (no communication necessary),
         # simply return a clone of the input.
         if self.identity:
-            return input.clone()
+            return input
 
         # If this worker is not active for the input or output, then the input
         # should be a zero-volume tensor, and the output should be the same.
         if not (self.P_x.active or self.P_y.active):
-            return input.clone()
+            return input
 
         return Function.apply(input,
                               self.P_send,
                               self.P_recv,
                               self.preserve_batch,
                               self.input_tensor_structure,
-                              self.output_tensor_structure)
+                              self.output_tensor_structure,
+                              self.scale_backward)

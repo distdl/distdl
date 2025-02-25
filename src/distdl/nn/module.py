@@ -1,6 +1,6 @@
 import torch
 
-from distdl.backend import backend
+import distdl.backends
 
 
 class Module(torch.nn.Module):
@@ -20,11 +20,11 @@ class Module(torch.nn.Module):
 
     """
 
-    _distdl_backend = backend
-
     def __init__(self):
 
         super(Module, self).__init__()
+
+        self._distdl_backend = distdl.backends.backend
 
         # Start in a non-setup state.
         self._distdl_is_setup = False
@@ -37,7 +37,7 @@ class Module(torch.nn.Module):
     def _distdl_forward_pre_hook(self, input):
         r"""The pre-hook for DistDL distributed layers.
 
-        See the `PyTorch documentation <https://pytorch.org/docs/stable/nn.html#torch.nn.Module.register_forward_pre_hook>`_
+        See the `PyTorch documentation https://pytorch.org/docs/stable/nn.html#torch.nn.Module.register_forward_pre_hook`    # noqa: E501
         for more details on the arguments.
 
         Parameters
@@ -106,4 +106,7 @@ class Module(torch.nn.Module):
         input :
             Tuple of inputs to the layer.
         """
-        return not self._distdl_is_setup or self._distdl_input_changed(input)
+        if distdl.config.check_input_changed:
+            return not self._distdl_is_setup or self._distdl_input_changed(input)
+        else:
+            return not self._distdl_is_setup

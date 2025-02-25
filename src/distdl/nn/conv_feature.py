@@ -93,7 +93,8 @@ class DistributedFeatureConvBase(Module, HaloMixin, ConvMixin):
                  dilation=1,
                  groups=1,
                  bias=True,
-                 buffer_manager=None):
+                 buffer_manager=None,
+                 collect_state=False):
 
         super(DistributedFeatureConvBase, self).__init__()
 
@@ -103,7 +104,7 @@ class DistributedFeatureConvBase(Module, HaloMixin, ConvMixin):
         # Back-end specific buffer manager for economic buffer allocation
         if buffer_manager is None:
             buffer_manager = self._distdl_backend.BufferManager()
-        elif type(buffer_manager) is not self._distdl_backend.BufferManager:
+        elif not isinstance(buffer_manager, self._distdl_backend.BufferManager):
             raise ValueError("Buffer manager type does not match backend.")
         self.buffer_manager = buffer_manager
 
@@ -119,46 +120,31 @@ class DistributedFeatureConvBase(Module, HaloMixin, ConvMixin):
         self.dilation = self._expand_parameter(dilation)
         self.groups = groups
         self.use_bias = bias
+        self.collect_state = collect_state
 
-        self.serial = self.P_x.size == 1
-
-        if self.serial:
-            self.conv_layer = self.TorchConvType(in_channels=in_channels,
-                                                 out_channels=out_channels,
-                                                 kernel_size=self.kernel_size,
-                                                 stride=self.stride,
-                                                 padding=self.padding,
-                                                 padding_mode=self.padding_mode,
-                                                 dilation=self.dilation,
-                                                 groups=self.groups,
-                                                 bias=self.use_bias)
-            self.weight = self.conv_layer.weight
-            self.bias = self.conv_layer.bias
-        else:
-            self.conv_layer = self.TorchConvType(in_channels=in_channels,
-                                                 out_channels=out_channels,
-                                                 kernel_size=self.kernel_size,
-                                                 stride=self.stride,
-                                                 padding=0,
-                                                 padding_mode='zeros',
-                                                 dilation=self.dilation,
-                                                 groups=groups,
-                                                 bias=bias)
-
-        if self.serial:
-            return
+        self.conv_layer = self.TorchConvType(in_channels=in_channels,
+                                             out_channels=out_channels,
+                                             kernel_size=self.kernel_size,
+                                             stride=self.stride,
+                                             padding=0,
+                                             padding_mode='zeros',
+                                             dilation=self.dilation,
+                                             groups=groups,
+                                             bias=bias,
+                                             device=P_x.device
+                                             )
 
         dims = len(self.P_x.shape)
 
         # We will be using global padding to compute local padding,
         # so expand it to a numpy array
         global_padding = np.pad(self.padding,
-                                pad_width=(dims-len(self.padding), 0),
+                                pad_width=(dims - len(self.padding), 0),
                                 mode='constant',
                                 constant_values=0)
         self.global_padding = global_padding
 
-        pad_left_right = self.global_padding.reshape((dims, 1)) + np.zeros((dims, 2), dtype=np.int)
+        pad_left_right = self.global_padding.reshape((dims, 1)) + np.zeros((dims, 2), dtype=int)
         self.local_padding = self._compute_local_padding(pad_left_right)
 
         # Weights and biases partition
@@ -178,10 +164,10 @@ class DistributedFeatureConvBase(Module, HaloMixin, ConvMixin):
             else:
                 self.register_buffer('bias', None)
         else:
-            self.register_buffer('weight', zero_volume_tensor())
+            self.register_buffer('weight', zero_volume_tensor(device=P_x.device))
 
             if self.conv_layer.bias is not None:
-                self.register_buffer('bias', zero_volume_tensor())
+                self.register_buffer('bias', zero_volume_tensor(device=P_x.device))
             else:
                 self.register_buffer('bias', None)
 
@@ -223,6 +209,45 @@ class DistributedFeatureConvBase(Module, HaloMixin, ConvMixin):
         self._distdl_is_setup = False
         self._input_tensor_structure = TensorStructure()
 
+        # State dict hooks for gather/scattering distributed weights
+        self._register_state_dict_hook(self.gather_state_dict)
+        self._register_load_state_dict_pre_hook(self.scatter_state_dict)
+
+    def gather_state_dict(self, module, destination, prefix, *args):
+        if self.collect_state and not self.P_wb_cart.active:
+
+            # Remove entries from state dict on all ranks except root
+            if self.conv_layer.bias is not None:
+                bias_key = next(reversed(destination))
+                destination.pop(bias_key)
+
+            weight_key = next(reversed(destination))
+            destination.pop(weight_key)
+
+        return destination
+
+    def scatter_state_dict(self, destination, prefix, *args):
+        if self.collect_state and not self.P_wb_cart.active:
+
+            # Remove entries from state dict on all ranks except root
+            weight_key = next(iter(destination))
+            weight = destination.pop(weight_key)
+
+            if self.conv_layer.bias is not None:
+                bias_key = next(iter(destination))
+                bias = destination.pop(bias_key)
+
+            # Replace bias with zero-volume tensors
+            if self.conv_layer.bias is not None:
+                bias = zero_volume_tensor(dtype=bias.dtype, device=self.P_x.device)
+                destination[bias_key] = bias
+
+            # Replace weight with zero-volume tensors
+            weight = zero_volume_tensor(dtype=weight.dtype, device=self.P_x.device)
+            destination[weight_key] = weight
+
+        return destination
+
     def _expand_parameter(self, param):
         # If the given input is not of size num_dimensions, expand it so.
         # If not possible, raise an exception.
@@ -255,16 +280,13 @@ class DistributedFeatureConvBase(Module, HaloMixin, ConvMixin):
         if not self.P_x.active:
             return
 
-        if self.serial:
-            return
-
         # Compute global and local shapes with padding
         x_global_structure = \
             self._distdl_backend.assemble_global_tensor_structure(input[0], self.P_x)
         x_local_structure = TensorStructure(input[0])
         x_global_shape = x_global_structure.shape
         x_local_shape = x_local_structure.shape
-        x_global_shape_after_pad = x_global_shape + 2*self.global_padding
+        x_global_shape_after_pad = x_global_shape + 2 * self.global_padding
         x_local_shape_after_pad = x_local_shape + np.sum(self.local_padding, axis=1, keepdims=False)
         x_local_structure_after_pad = TensorStructure(input[0])
         x_local_structure_after_pad.shape = x_local_shape_after_pad
@@ -349,7 +371,7 @@ class DistributedFeatureConvBase(Module, HaloMixin, ConvMixin):
 
         """
         should_pad_left = [k == 0 for k in self.P_x.index]
-        should_pad_right = [k == d-1 for k, d in zip(self.P_x.index, self.P_x.shape)]
+        should_pad_right = [k == d - 1 for k, d in zip(self.P_x.index, self.P_x.shape)]
         should_pad = np.stack((should_pad_left, should_pad_right), axis=1)
         local_padding = np.where(should_pad, padding, 0)
         return local_padding
@@ -365,10 +387,7 @@ class DistributedFeatureConvBase(Module, HaloMixin, ConvMixin):
         """
 
         if not self.P_x.active:
-            return input.clone()
-
-        if self.serial:
-            return self.conv_layer(input)
+            return input
 
         w = self.w_broadcast(self.weight)
         self.conv_layer.weight = w
@@ -417,4 +436,31 @@ class DistributedFeatureConv3d(DistributedFeatureConvBase):
     """
 
     TorchConvType = torch.nn.Conv3d
+    num_dimensions = 3
+
+
+class DistributedFeatureConvTranspose1d(DistributedFeatureConvBase):
+    r"""A feature-partitioned distributed 1d convolutional layer.
+
+    """
+
+    TorchConvType = torch.nn.ConvTranspose1d
+    num_dimensions = 1
+
+
+class DistributedFeatureConvTranspose2d(DistributedFeatureConvBase):
+    r"""A feature-partitioned distributed 2d convolutional layer.
+
+    """
+
+    TorchConvType = torch.nn.ConvTranspose2d
+    num_dimensions = 2
+
+
+class DistributedFeatureConvTranspose3d(DistributedFeatureConvBase):
+    r"""A feature-partitioned distributed 3d convolutional layer.
+
+    """
+
+    TorchConvType = torch.nn.ConvTranspose3d
     num_dimensions = 3

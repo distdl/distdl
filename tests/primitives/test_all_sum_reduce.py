@@ -1,10 +1,9 @@
-import os
-
 import numpy as np
 import pytest
 from adjoint_test import check_adjoint_test_tight
 
-use_cuda = 'USE_CUDA' in os.environ
+BACKEND_COMM = "mpi"
+BACKEND_ARRAY = "numpy"
 
 adjoint_parametrizations = []
 
@@ -17,8 +16,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-3D-0D_reduction",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -28,8 +27,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-3D-1D_reduction",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -39,8 +38,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-3D-1D_reduction",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 adjoint_parametrizations.append(
     pytest.param(
         np.arange(0, 12), [2, 2, 3],  # P_x_ranks, P_x_topo
@@ -49,8 +48,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-3D-1D_reduction",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -60,8 +59,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-3D-2D_reduction",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -71,8 +70,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-3D-2D_reduction",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -82,8 +81,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-3D-2D_reduction",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -93,8 +92,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-3D-3D_reduction",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 adjoint_parametrizations.append(
     pytest.param(
@@ -104,8 +103,8 @@ adjoint_parametrizations.append(
         12,  # passed to comm_split_fixture, required MPI ranks
         id="distributed-mock_weight_reduction",
         marks=[pytest.mark.mpi(min_size=12)]
-        )
     )
+)
 
 
 # For example of indirect, see https://stackoverflow.com/a/28570677
@@ -124,11 +123,12 @@ def test_all_sum_reduce_adjoint(barrier_fence_fixture,
     import numpy as np
     import torch
 
-    from distdl.backends.mpi.partition import MPIPartition
+    from distdl.backends.common.partition import MPIPartition
+    from distdl.config import set_backend
     from distdl.nn.all_sum_reduce import AllSumReduce
     from distdl.utilities.torch import zero_volume_tensor
 
-    device = torch.device('cuda' if use_cuda else 'cpu')
+    set_backend(backend_comm=BACKEND_COMM, backend_array=BACKEND_ARRAY)
 
     # Isolate the minimum needed ranks
     base_comm, active = comm_split_fixture
@@ -145,17 +145,17 @@ def test_all_sum_reduce_adjoint(barrier_fence_fixture,
     x_local_shape = np.asarray(x_global_shape)
 
     layer = AllSumReduce(P_x, axes_reduce)
-    layer = layer.to(device)
+    layer = layer.to(P_x.device)
 
-    x = zero_volume_tensor(device=device)
+    x = zero_volume_tensor(device=P_x.device)
     if P_x.active:
-        x = 10*torch.ones(*x_local_shape, device=device)
+        x = 10 * torch.ones(*x_local_shape, device=P_x.device)
     x.requires_grad = True
 
-    dy = zero_volume_tensor(device=device)
+    dy = zero_volume_tensor(device=P_x.device)
     if P_x.active:
         # Adjoint Input
-        dy = 0.1*torch.ones(*x_local_shape, device=device)
+        dy = 0.1 * torch.ones(*x_local_shape, device=P_x.device)
 
     # y = F @ x
     y = layer(x)
@@ -174,8 +174,8 @@ def test_all_sum_reduce_adjoint(barrier_fence_fixture,
         if k in axes_reduce:
             reduced_entry_value *= P_x_shape[k]
 
-    assert(torch.all(y == 10*reduced_entry_value))
-    assert(torch.all(dx == 0.1*reduced_entry_value))
+    assert torch.all(y == 10 * reduced_entry_value)
+    assert torch.all(dx == 0.1 * reduced_entry_value)
 
     check_adjoint_test_tight(P_world, x, dx, y, dy)
 

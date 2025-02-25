@@ -99,6 +99,9 @@ class SumReduce(Module):
                  (not self.transpose_dest and not self.transpose_src):
                 self.identity = True
 
+    def extra_repr(self) -> str:
+        return f'P_x.shape={self.P_x.shape}, P_y.shape={self.P_y.shape}'
+
     def _distdl_module_setup(self, input):
         r"""SumReduce module setup function.
 
@@ -124,7 +127,8 @@ class SumReduce(Module):
         if not self.identity:
             reduce_partitions = self.P_x.create_reduction_partition_to(self.P_y,
                                                                        self.transpose_src,
-                                                                       self.transpose_dest)
+                                                                       self.transpose_dest,
+                                                                       initialize_backend_comm=True)
             self.P_send = reduce_partitions[0]
             self.P_recv = reduce_partitions[1]
 
@@ -193,14 +197,15 @@ class SumReduce(Module):
         Function = self._distdl_backend.functional.sum_reduce.SumReduceFunction
 
         if self.identity:
-            return input.clone()
+            return input
 
         if not (self.P_x.active or self.P_y.active):
-            return input.clone()
+            return input
 
         return Function.apply(input,
                               self.P_send,
                               self.P_recv,
                               self.preserve_batch,
                               self.input_tensor_structure,
-                              self.output_tensor_structure)
+                              self.output_tensor_structure,
+                              )
